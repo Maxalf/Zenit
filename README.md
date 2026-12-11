@@ -1,6 +1,10 @@
 # Zenit — photo planner (PWA)
 
-Modulo 1: effemeridi di Sole, Luna e Via Lattea, carta del cielo, calendario lunare con superlune, migliori notti per la Via Lattea, calcolatori (esposizione/ND, profondità di campo, iperfocale, campo visivo, timelapse, stelle puntiformi NPF/500, scie stellari). Interfaccia IT/EN, funziona offline.
+Modulo 1: effemeridi di Sole, Luna e Via Lattea, carta del cielo, calendario lunare con superlune, migliori notti per la Via Lattea, calcolatori fotografici.
+
+Modulo 2: planner su mappa (OpenStreetMap) con osservatore e soggetto trascinabili, linee di Sole/Luna/Via Lattea su slider orario, ricerca luoghi (Nominatim), quote e fuso orario automatici (Open-Meteo), ricerca allineamenti Sole/Luna dietro il soggetto, bussola live.
+
+Interfaccia IT/EN, funziona offline (le mappe e la ricerca richiedono connessione).
 
 ## Pubblicazione su GitHub Pages
 1. Crea un repository e carica il contenuto di questa cartella nella radice.

@@ -10,9 +10,29 @@ export function observer(lat, lon, elev = 0) {
   return new (A().Observer)(lat, lon, elev);
 }
 
-function localMidnight(date) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0);
+// Fuso orario del luogo (IANA). null = fuso del dispositivo.
+let TZ = null;
+export function setTimeZone(tz) { TZ = tz || null; }
+export function getTimeZone() { return TZ; }
+
+// offset (minuti) del fuso tz all'istante date
+export function tzOffsetMin(date, tz) {
+  if (!tz) return -date.getTimezoneOffset();
+  const f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const p = Object.fromEntries(f.formatToParts(date).map((x) => [x.type, x.value]));
+  const asUTC = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second);
+  return Math.round((asUTC - Math.floor(date.getTime() / 1000) * 1000) / 60000);
 }
+// istante corrispondente all'ora civile (y, m, d, h, min) nel fuso tz
+export function zoned(y, m, d, h = 0, min = 0, tz = TZ) {
+  if (!tz) return new Date(y, m, d, h, min, 0, 0);
+  const guess = Date.UTC(y, m, d, h, min);
+  let t = guess - tzOffsetMin(new Date(guess), tz) * 60000;
+  t = guess - tzOffsetMin(new Date(t), tz) * 60000; // seconda iterazione per i cambi d'ora
+  return new Date(t);
+}
+// la data (giorno di calendario) è letta dai campi locali dell'oggetto Date
+function localMidnight(date) { return zoned(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0); }
 
 function d(t) { return t ? t.date : null; }
 
@@ -128,7 +148,7 @@ export function moonCalendar(from, months = 12) {
 export function skyTrack(date, lat, lon, elev = 0, stepMin = 5) {
   const Ast = A();
   const obs = observer(lat, lon, elev);
-  const t0 = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12, 0, 0);
+  const t0 = zoned(date.getFullYear(), date.getMonth(), date.getDate(), 12, 0);
   const n = Math.round(24 * 60 / stepMin);
   const pts = [];
   for (let i = 0; i <= n; i++) {
@@ -190,4 +210,64 @@ export function nowPositions(date, lat, lon, elev = 0) {
     moon: horizontal(Ast.Body.Moon, date, obs),
     gc: gcHorizontal(date, obs),
   };
+}
+
+// ---------- geodesia ----------
+const R_EARTH = 6371008.8;
+const rad = (x) => (x * Math.PI) / 180, deg = (x) => (x * 180) / Math.PI;
+export function bearing(lat1, lon1, lat2, lon2) {
+  const p1 = rad(lat1), p2 = rad(lat2), dl = rad(lon2 - lon1);
+  const y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return (deg(Math.atan2(y, x)) + 360) % 360;
+}
+export function distance(lat1, lon1, lat2, lon2) {
+  const p1 = rad(lat1), p2 = rad(lat2), dp = p2 - p1, dl = rad(lon2 - lon1);
+  const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * R_EARTH * Math.asin(Math.sqrt(a));
+}
+export function destination(lat, lon, brg, dist) {
+  const d = dist / R_EARTH, b = rad(brg), p1 = rad(lat), l1 = rad(lon);
+  const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(b));
+  const l2 = l1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(p1), Math.cos(d) - Math.sin(p1) * Math.sin(p2));
+  return [deg(p2), ((deg(l2) + 540) % 360) - 180];
+}
+// Angolo di elevazione apparente del soggetto visto dall'osservatore,
+// con curvatura terrestre e rifrazione standard (k = 0,13)
+export function elevationAngle(hObs, hTarget, dist) {
+  const k = 0.13;
+  const drop = (dist * dist * (1 - k)) / (2 * R_EARTH);
+  return deg(Math.atan2(hTarget - hObs - drop, dist));
+}
+
+// ---------- ricerca allineamenti ----------
+// Trova gli istanti in cui il centro di Sole o Luna si trova nella direzione (az, alt apparente)
+// del soggetto, entro le tolleranze indicate. Usa SearchAltitude (altezza geometrica):
+// l'altezza apparente viene convertita sottraendo la rifrazione.
+export function findAlignments({ body = 'Sun', lat, lon, elev = 0, az, alt, from, days = 365, azTol = 1, minIllum = 0, maxIllum = 1 }) {
+  const Ast = A();
+  const obs = observer(lat, lon, elev);
+  const B = Ast.Body[body];
+  const refr = Ast.Refraction('normal', alt);
+  const geoAlt = alt - refr;
+  const out = [];
+  const start = new Date(from.getFullYear(), from.getMonth(), from.getDate());
+  let t = zoned(start.getFullYear(), start.getMonth(), start.getDate(), 0, 0);
+  const end = new Date(t.getTime() + days * 86400000);
+  for (const dir of [+1, -1]) {
+    let cur = t;
+    while (cur < end) {
+      let ev = null;
+      try { ev = Ast.SearchAltitude(B, obs, dir, cur, Math.min(3, (end - cur) / 86400000), geoAlt); } catch { ev = null; }
+      if (!ev) { cur = new Date(cur.getTime() + 3 * 86400000); continue; }
+      const when = ev.date;
+      const h = horizontal(B, when, obs);
+      const dAz = ((h.az - az + 540) % 360) - 180;
+      if (Math.abs(dAz) <= azTol) {
+        const illum = body === 'Moon' ? Ast.Illumination(B, when).phase_fraction : 1;
+        if (illum >= minIllum && illum <= maxIllum) out.push({ t: when, az: h.az, alt: h.alt, dAz, rising: dir > 0, illum });
+      }
+      cur = new Date(when.getTime() + 3600000); // riparti un'ora dopo l'evento
+    }
+  }
+  return out.sort((a, b) => a.t - b.t);
 }

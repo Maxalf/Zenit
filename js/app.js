@@ -2,13 +2,15 @@
 import * as AS from './astro.js';
 import * as C from './calc.js';
 import { t, setLang, getLang, detectLang } from './i18n.js';
+import { viewMap, leaveMap, fetchPlaceInfo } from './planner.js';
 
 // ---------- stato ----------
-const DEF = { lat: 43.1242, lon: 5.928, elev: 0, place: 'Toulon', lang: null, units: 'metric', sensor: 'ff', cw: 36, ch: 24, tab: 'today' };
+const DEF = { lat: 43.1242, lon: 5.928, elev: 0, place: 'Toulon', lang: null, units: 'metric', sensor: 'ff', cw: 36, ch: 24, tab: 'today', tz: null, magDecl: 0, oH: 1.6, tH: 0, tLat: null, tLon: null, alBody: 'Sun', alDays: 365, alTol: 1, alIll: 0, tapMode: 'obs' };
 let S = { ...DEF };
 try { Object.assign(S, JSON.parse(localStorage.getItem('zenit') || '{}')); } catch { /* storage non disponibile */ }
 const save = () => { try { localStorage.setItem('zenit', JSON.stringify(S)); } catch { /* */ } };
 setLang(S.lang || detectLang());
+AS.setTimeZone(S.tz);
 let curDate = new Date();
 let tick = null;
 
@@ -19,8 +21,9 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 function toast(msg) { const el = $('#toast'); el.textContent = msg; el.classList.add('show'); setTimeout(() => el.classList.remove('show'), 2200); }
 
 const loc = () => (getLang() === 'it' ? 'it-IT' : 'en-GB');
-const fT = (d) => (d ? d.toLocaleTimeString(loc(), { hour: '2-digit', minute: '2-digit' }) : '—');
-const fD = (d, o = { day: 'numeric', month: 'short', year: 'numeric' }) => d.toLocaleDateString(loc(), o);
+const tzo = () => (AS.getTimeZone() ? { timeZone: AS.getTimeZone() } : {});
+const fT = (d) => (d ? d.toLocaleTimeString(loc(), { hour: '2-digit', minute: '2-digit', ...tzo() }) : '—');
+const fD = (d, o = { day: 'numeric', month: 'short', year: 'numeric' }) => d.toLocaleDateString(loc(), { ...o, ...tzo() });
 const fDT = (d) => `${fD(d, { weekday: 'short', day: 'numeric', month: 'short' })} ${fT(d)}`;
 const fDeg = (x) => (x == null ? '—' : `${x.toFixed(1)}°`);
 const DIRS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
@@ -43,14 +46,17 @@ const ICONS = {
   today: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   sky: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/><circle cx="16" cy="8" r="1.5"/>',
   moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
+  map: '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
   calc: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 12h2M14 12h2M8 16h2M14 16h2"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
 };
-const TABS = [['today', 'tabToday'], ['sky', 'tabSky'], ['moon', 'tabMoon'], ['calc', 'tabCalc'], ['settings', 'tabSettings']];
+const TABS = [['today', 'tabToday'], ['map', 'tabMap'], ['sky', 'tabSky'], ['moon', 'tabMoon'], ['calc', 'tabCalc']];
 function renderTabs() {
   $('#tabs').innerHTML = TABS.map(([id, k]) => `<button data-tab="${id}" class="${S.tab === id ? 'on' : ''}"><svg viewBox="0 0 24 24">${ICONS[id]}</svg>${t(k)}</button>`).join('');
   $('#sub').textContent = t('appSub');
+  $('#gear').classList.toggle('on', S.tab === 'settings');
 }
+$('#gear').addEventListener('click', () => { S.tab = 'settings'; save(); render(); window.scrollTo(0, 0); });
 $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; S.tab = b.dataset.tab; save(); render(); window.scrollTo(0, 0); });
 
 // ---------- blocchi comuni ----------
@@ -62,18 +68,32 @@ function locationCard() {
   </div>`;
 }
 function bindLocation() {
-  $('#gps')?.addEventListener('click', gps);
+  $('#gps')?.addEventListener('click', () => gps());
   $('#date')?.addEventListener('change', (e) => { const [y, m, d] = e.target.value.split('-').map(Number); if (y) { curDate = new Date(y, m - 1, d, 12); render(); } });
   $('#prev')?.addEventListener('click', () => { curDate = new Date(curDate.getFullYear(), curDate.getMonth(), curDate.getDate() - 1, 12); render(); });
   $('#next')?.addEventListener('click', () => { curDate = new Date(curDate.getFullYear(), curDate.getMonth(), curDate.getDate() + 1, 12); render(); });
   $('#todayBtn')?.addEventListener('click', () => { curDate = new Date(); render(); });
 }
-function gps() {
+function gps(cb) {
   if (!navigator.geolocation) return toast(t('gpsError'));
-  navigator.geolocation.getCurrentPosition((p) => {
+  navigator.geolocation.getCurrentPosition(async (p) => {
     S.lat = p.coords.latitude; S.lon = p.coords.longitude; S.elev = p.coords.altitude || 0; S.place = `GPS ${fT(new Date())}`;
-    save(); toast(t('gpsOk')); render();
+    save(); toast(t('gpsOk'));
+    await locationChanged();
+    if (typeof cb === 'function') cb(S.lat, S.lon); else render();
+if (!S.tz) locationChanged().then(() => { if (S.tz) render(); });
   }, () => toast(t('gpsError')), { enableHighAccuracy: true, timeout: 15000 });
+}
+// fuso orario e quota del luogo (serve la rete; offline resta il valore precedente)
+let locSeq = 0;
+async function locationChanged() {
+  const my = ++locSeq;
+  try {
+    const info = await fetchPlaceInfo(S.lat, S.lon);
+    if (my !== locSeq) return;
+    S.tz = info.tz || null; if (info.elev != null) S.elev = info.elev;
+    AS.setTimeZone(S.tz); save();
+  } catch { /* offline */ }
 }
 
 // ---------- Oggi ----------
@@ -123,7 +143,7 @@ function viewToday() {
     ${mwHtml}
     <div class="row"><div class="k">${t('darkness')}</div><div class="v">${fDur(mw.darkMinutes * 60)}</div></div>
   </div>
-  <p class="hint" style="text-align:center">${t('timeNote')}</p>`;
+  <p class="hint" style="text-align:center">${tzLine()}</p>`;
   bindLocation();
   drawPhase($('#phase'), md.angle);
 }
@@ -322,6 +342,8 @@ function calcAll() {
 }
 
 // ---------- Impostazioni ----------
+function tzLine() { return `${t('tzOf')}: ${AS.getTimeZone() || Intl.DateTimeFormat().resolvedOptions().timeZone}`; }
+
 function viewSettings() {
   view.innerHTML = `
   <div class="card"><h2>${t('location')}</h2>
@@ -330,16 +352,19 @@ function viewSettings() {
       <div><label>${t('lon')}</label><input id="p_lon" type="number" step="0.0001" value="${S.lon}"></div>
       <div><label>${t('elev')}</label><input id="p_e" type="number" value="${Math.round(S.elev)}"></div></div>
     <div style="display:flex;gap:8px;margin-top:12px"><button class="btn" id="p_save">${t('save')}</button><button class="btn ghost" id="gps">${t('useGps')}</button></div></div>
+  <div class="card"><h2>${t('compass')}</h2><label>${t('magDecl')}</label><input id="p_md" type="number" step="0.1" value="${S.magDecl || 0}"><p class="hint">${t('magDeclHint')}</p></div>
   <div class="card"><h2>${t('language')}</h2><div class="seg" id="langSeg"><button data-v="it" class="${getLang() === 'it' ? 'on' : ''}">Italiano</button><button data-v="en" class="${getLang() === 'en' ? 'on' : ''}">English</button></div></div>
   <div class="card"><h2>${t('units')}</h2><div class="seg" id="unitSeg"><button data-v="metric" class="${S.units === 'metric' ? 'on' : ''}">${t('metric')}</button><button data-v="imperial" class="${S.units === 'imperial' ? 'on' : ''}">${t('imperial')}</button></div></div>
   <div class="card"><h2>${t('defaultSensor')}</h2>${sensorSel('def_s')}
     <div class="grid2" id="customDims" ${S.sensor === 'custom' ? '' : 'hidden'}><div><label>W (mm)</label><input id="cw" type="number" step="0.1" value="${S.cw}"></div><div><label>H (mm)</label><input id="ch" type="number" step="0.1" value="${S.ch}"></div></div></div>
-  <p class="hint" style="text-align:center">${t('timeNote')}<br>${t('about')}</p>`;
-  $('#gps').addEventListener('click', gps);
+  <p class="hint" style="text-align:center">${tzLine()}<br>${t('about')}</p>`;
+  $('#gps').addEventListener('click', () => gps());
   $('#p_save').addEventListener('click', () => {
     const lat = parseFloat($('#p_lat').value), lon = parseFloat($('#p_lon').value);
     if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return toast('Lat/Lon?');
-    S.lat = lat; S.lon = lon; S.elev = parseFloat($('#p_e').value) || 0; S.place = $('#p_n').value.trim(); save(); toast('✓');
+    const moved = lat !== S.lat || lon !== S.lon;
+    S.lat = lat; S.lon = lon; S.elev = parseFloat($('#p_e').value) || 0; S.place = $('#p_n').value.trim(); S.magDecl = parseFloat($('#p_md').value) || 0; save(); toast('✓');
+    if (moved) locationChanged().then(render);
   });
   $('#langSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; S.lang = b.dataset.v; setLang(S.lang); save(); render(); });
   $('#unitSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; S.units = b.dataset.v; save(); render(); });
@@ -348,12 +373,17 @@ function viewSettings() {
 }
 
 // ---------- render ----------
+const ctx = {
+  S, save, t, esc, fT, fD, fDT, fAz, fDeg, fDur, card, ymd, toast, gps, locationChanged,
+  view: () => view, getDate: () => curDate, setDate: (d) => { curDate = d; }, lang: () => getLang(),
+};
 function render() {
   clearInterval(tick);
+  leaveMap();
   // nuovo nodo per eliminare i listener del tab precedente
   const fresh = view.cloneNode(false); view.replaceWith(fresh); view = fresh;
   renderTabs();
-  ({ today: viewToday, sky: viewSky, moon: viewMoon, calc: viewCalc, settings: viewSettings }[S.tab] || viewToday)();
+  ({ today: viewToday, map: () => viewMap(ctx), sky: viewSky, moon: viewMoon, calc: viewCalc, settings: viewSettings }[S.tab] || viewToday)();
   if (S.tab === 'today') tick = setInterval(() => { if (S.tab === 'today' && document.visibilityState === 'visible' && !document.activeElement?.matches('input,select')) render(); }, 60000);
 }
 
@@ -364,3 +394,4 @@ $('#installBtn').addEventListener('click', async () => { if (!deferred) return; 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
 render();
+if (!S.tz) locationChanged().then(() => { if (S.tz) render(); });
